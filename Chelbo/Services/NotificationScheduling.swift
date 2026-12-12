@@ -14,6 +14,11 @@ struct ScheduledNotification: Equatable, Sendable {
     let intervalMinutes: Int
 }
 
+struct DeliveredNotification: Equatable, Sendable {
+    let id: UUID
+    let date: Date
+}
+
 /// Abstraction over the system notification center so session logic can be
 /// tested without delivering real notifications.
 protocol NotificationScheduling: AnyObject {
@@ -25,6 +30,9 @@ protocol NotificationScheduling: AnyObject {
     func cancelAll()
     /// Shows a notification immediately without scheduling anything.
     func presentNow(title: String, message: String) async throws
+    /// Scheduled notifications currently sitting in Notification Center.
+    func delivered() async -> [DeliveredNotification]
+    func removeDelivered(ids: [UUID])
 }
 
 final class UserNotificationScheduler: NSObject, NotificationScheduling, UNUserNotificationCenterDelegate {
@@ -69,6 +77,19 @@ final class UserNotificationScheduler: NSObject, NotificationScheduling, UNUserN
             trigger: nil
         )
         try await center.add(request)
+    }
+
+    func delivered() async -> [DeliveredNotification] {
+        // Test notifications have non-UUID identifiers and are skipped.
+        await center.deliveredNotifications().compactMap { notification in
+            UUID(uuidString: notification.request.identifier).map {
+                DeliveredNotification(id: $0, date: notification.date)
+            }
+        }
+    }
+
+    func removeDelivered(ids: [UUID]) {
+        center.removeDeliveredNotifications(withIdentifiers: ids.map(\.uuidString))
     }
 
     // Show banners even while Chelbo is the active app.

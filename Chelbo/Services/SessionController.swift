@@ -11,6 +11,10 @@ final class SessionController {
     static let systemLimit = 64
     /// The cap info block appears only once more than this many are attached.
     static let warningThreshold = 60
+    /// Every repeat of a notification reuses its identifier, so macOS would replace
+    /// an undismissed one without alerting. It is removed this long before the next repeat.
+    static let removalLead: TimeInterval = 10
+    private static let cleanupPeriod = Duration.seconds(5)
 
     struct CapInfo: Equatable {
         let attachedCount: Int
@@ -24,6 +28,9 @@ final class SessionController {
 
     @ObservationIgnored private let scheduler: any NotificationScheduling
     @ObservationIgnored private var isStarting = false
+    @ObservationIgnored private var sessionIntervals: [UUID: Int] = [:]
+    @ObservationIgnored private var cleanupTask: Task<Void, Never>?
+    @ObservationIgnored private var activity: (any NSObjectProtocol)?
 
     init(scheduler: any NotificationScheduling) {
         self.scheduler = scheduler
@@ -83,6 +90,8 @@ final class SessionController {
         defer { isStarting = false }
         errorMessage = nil
         await ensureAuthorization()
+        // A leftover from an earlier session would silence the first delivery.
+        scheduler.removeDelivered(ids: attached.map(\.id))
         do {
             for notification in attached {
                 try await scheduler.schedule(
@@ -94,7 +103,12 @@ final class SessionController {
                     )
                 )
             }
+            sessionIntervals = Dictionary(
+                attached.map { ($0.id, $0.intervalMinutes) },
+                uniquingKeysWith: { first, _ in first }
+            )
             isRunning = true
+            beginCleanup()
             return true
         } catch {
             scheduler.cancelAll()
@@ -105,8 +119,50 @@ final class SessionController {
 
     /// Ends the session and cancels every scheduled notification.
     func stop() {
+        endCleanup()
         scheduler.cancelAll()
         isRunning = false
+    }
+
+    // MARK: Delivered notifications
+
+    /// Removes session notifications that are about to repeat, so the repeat alerts.
+    func removeStaleDelivered(now: Date = .now) async {
+        guard isRunning else { return }
+        let delivered = await scheduler.delivered()
+        guard isRunning else { return }
+        let stale = delivered.filter { notification in
+            guard let minutes = sessionIntervals[notification.id] else { return false }
+            return now.timeIntervalSince(notification.date) >= TimeInterval(minutes * 60) - Self.removalLead
+        }
+        if !stale.isEmpty {
+            scheduler.removeDelivered(ids: stale.map(\.id))
+        }
+    }
+
+    private func beginCleanup() {
+        // Keeps App Nap from throttling the loop; the Mac may still sleep.
+        activity = ProcessInfo.processInfo.beginActivity(
+            options: .userInitiatedAllowingIdleSystemSleep,
+            reason: "A notification session is running"
+        )
+        cleanupTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.cleanupPeriod)
+                guard !Task.isCancelled else { return }
+                await self?.removeStaleDelivered()
+            }
+        }
+    }
+
+    private func endCleanup() {
+        cleanupTask?.cancel()
+        cleanupTask = nil
+        sessionIntervals = [:]
+        if let activity {
+            ProcessInfo.processInfo.endActivity(activity)
+        }
+        activity = nil
     }
 
     // MARK: Test

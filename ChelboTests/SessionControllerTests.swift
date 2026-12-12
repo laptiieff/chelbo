@@ -11,6 +11,9 @@ final class FakeScheduler: NotificationScheduling {
     var cancelAllCount = 0
     var requestCount = 0
     var failScheduling = false
+    var deliveredList: [DeliveredNotification] = []
+    var removedIDs: [UUID] = []
+    var events: [String] = []
 
     struct Failure: Error {}
 
@@ -24,6 +27,7 @@ final class FakeScheduler: NotificationScheduling {
 
     func schedule(_ notification: ScheduledNotification) async throws {
         if failScheduling { throw Failure() }
+        events.append("schedule")
         scheduled.removeAll { $0.id == notification.id }
         scheduled.append(notification)
     }
@@ -35,6 +39,14 @@ final class FakeScheduler: NotificationScheduling {
 
     func presentNow(title: String, message: String) async throws {
         presented.append((title, message))
+    }
+
+    func delivered() async -> [DeliveredNotification] { deliveredList }
+
+    func removeDelivered(ids: [UUID]) {
+        events.append("removeDelivered")
+        removedIDs.append(contentsOf: ids)
+        deliveredList.removeAll { ids.contains($0.id) }
     }
 }
 
@@ -98,6 +110,51 @@ struct SessionControllerTests {
         #expect(!controller.isRunning)
         #expect(controller.errorMessage != nil)
         #expect(scheduler.cancelAllCount == 1)
+    }
+
+    // MARK: Repeat cleanup
+
+    @Test func startRemovesLeftoversBeforeScheduling() async {
+        let a = make("A", attached: true)
+        await controller.start(attached: [a])
+        #expect(scheduler.events == ["removeDelivered", "schedule"])
+        #expect(scheduler.removedIDs == [a.id])
+    }
+
+    @Test(arguments: [(age: 49.0, removed: false), (age: 50.0, removed: true), (age: 90.0, removed: true)])
+    func removesDeliveredOnlyShortlyBeforeRepeat(age: Double, removed: Bool) async {
+        let a = make("A", minutes: 1, attached: true)
+        await controller.start(attached: [a])
+        scheduler.removedIDs = []
+        let now = Date.now
+        scheduler.deliveredList = [DeliveredNotification(id: a.id, date: now.addingTimeInterval(-age))]
+
+        await controller.removeStaleDelivered(now: now)
+
+        #expect(scheduler.removedIDs == (removed ? [a.id] : []))
+    }
+
+    @Test func ignoresNotificationsOutsideTheSession() async {
+        let a = make("A", attached: true)
+        await controller.start(attached: [a])
+        scheduler.removedIDs = []
+        scheduler.deliveredList = [DeliveredNotification(id: UUID(), date: .distantPast)]
+
+        await controller.removeStaleDelivered()
+
+        #expect(scheduler.removedIDs.isEmpty)
+    }
+
+    @Test func nothingIsRemovedAfterStop() async {
+        let a = make("A", attached: true)
+        await controller.start(attached: [a])
+        controller.stop()
+        scheduler.removedIDs = []
+        scheduler.deliveredList = [DeliveredNotification(id: a.id, date: .distantPast)]
+
+        await controller.removeStaleDelivered()
+
+        #expect(scheduler.removedIDs.isEmpty)
     }
 
     // MARK: Lock
