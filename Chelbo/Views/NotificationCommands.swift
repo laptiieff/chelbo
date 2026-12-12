@@ -2,28 +2,28 @@ import SwiftUI
 
 /// Lets menu commands act on the focused window's content.
 extension FocusedValues {
-    @Entry var addItemAction: AddItemAction?
+    @Entry var newNotificationAction: NewNotificationAction?
 }
 
 /// Wraps the closure so it can be stored as a focused value without
 /// invalidating dependents on every update. Equality is intentionally
-/// constant: the action only captures stable state (model context, selection).
-struct AddItemAction: Equatable {
+/// constant: the action only captures stable state.
+struct NewNotificationAction: Equatable {
     let perform: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool { true }
 }
 
-struct ItemCommands: Commands {
-    @FocusedValue(\.addItemAction) private var addItem
+struct NotificationCommands: Commands {
+    @FocusedValue(\.newNotificationAction) private var newNotification
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("New Item", systemImage: "plus") {
-                addItem?.perform()
+            Button("New Notification", systemImage: "plus") {
+                newNotification?.perform()
             }
             .keyboardShortcut("n")
-            .disabled(addItem == nil)
+            .disabled(newNotification == nil)
         }
     }
 }

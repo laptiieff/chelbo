@@ -1,62 +1,107 @@
 import SwiftUI
 import SwiftData
 
+enum NotificationFormMode: Identifiable {
+    case new
+    case edit(IntervalNotification)
+
+    var id: String {
+        switch self {
+        case .new: "new"
+        case .edit(let notification): notification.id.uuidString
+        }
+    }
+}
+
 struct ContentView: View {
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: \Item.createdAt, order: .reverse) private var items: [Item]
-    @State private var selection: Item.ID?
+    @Environment(SessionController.self) private var session
+    @Query(sort: \IntervalNotification.createdAt, order: .reverse) private var notifications: [IntervalNotification]
+
+    @State private var selection: Set<UUID> = []
+    @State private var form: NotificationFormMode?
+
+    private var attachedCount: Int { notifications.filter(\.isAttached).count }
+
+    private var selectedNotifications: [IntervalNotification] {
+        notifications.filter { selection.contains($0.id) }
+    }
 
     var body: some View {
-        NavigationSplitView {
-            List(selection: $selection) {
-                ForEach(items) { item in
-                    Text(item.title)
-                        .lineLimit(1)
-                        .contextMenu {
-                            Button("Delete", systemImage: "trash", role: .destructive) {
-                                delete(item)
-                            }
-                        }
-                }
-            }
-            .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 400)
-            .overlay {
-                if items.isEmpty {
-                    ContentUnavailableView("No Items", systemImage: "tray", description: Text("Press ⌘N to add an item."))
-                }
-            }
-            .onDeleteCommand {
-                if let item = items.first(where: { $0.id == selection }) { delete(item) }
-            }
-            .toolbar {
-                ToolbarItem {
-                    Button("New Item", systemImage: "plus", action: addItem)
-                        .help("Add a new item")
-                }
-            }
-        } detail: {
-            if let item = items.first(where: { $0.id == selection }) {
-                ItemDetailView(item: item)
-            } else {
-                ContentUnavailableView("No Selection", systemImage: "sidebar.left", description: Text("Select an item in the sidebar."))
+        VStack(spacing: 0) {
+            SessionSection(notifications: notifications)
+            Divider()
+            notificationList
+        }
+        .frame(minWidth: 580, minHeight: 480)
+        .sheet(item: $form) { mode in
+            NotificationFormView(mode: mode)
+        }
+        .focusedSceneValue(\.newNotificationAction, NewNotificationAction { form = .new })
+        .task { await session.refreshAuthorization() }
+        .toolbar {
+            ToolbarItemGroup {
+                Button("New Notification", systemImage: "plus") { form = .new }
+                    .help("Create a notification")
+                Button("Edit", systemImage: "pencil") { edit(selectedNotifications) }
+                    .help("Edit the selected notification")
+                    .disabled(!canModifySelection || selectedNotifications.count != 1)
+                Button("Delete", systemImage: "trash") { delete(selectedNotifications) }
+                    .help("Delete the selected notifications")
+                    .disabled(!canModifySelection || selectedNotifications.isEmpty)
             }
         }
-        .frame(minWidth: 640, minHeight: 400)
-        .focusedSceneValue(\.addItemAction, AddItemAction(perform: addItem))
     }
 
-    private func addItem() {
-        let item = Item()
-        modelContext.insert(item)
-        selection = item.id
+    private var canModifySelection: Bool {
+        selectedNotifications.allSatisfy { session.canModify($0) }
     }
 
-    private func delete(_ item: Item) {
-        modelContext.delete(item)
+    private var notificationList: some View {
+        List(selection: $selection) {
+            Section("Notifications") {
+                ForEach(notifications) { notification in
+                    NotificationRow(notification: notification, attachedCount: attachedCount)
+                }
+            }
+        }
+        .overlay {
+            if notifications.isEmpty {
+                ContentUnavailableView(
+                    "No Notifications",
+                    systemImage: "bell",
+                    description: Text("Create a notification with the + button or ⌘N.")
+                )
+            }
+        }
+        .contextMenu(forSelectionType: UUID.self) { ids in
+            let items = notifications.filter { ids.contains($0.id) }
+            let editable = !items.isEmpty && items.allSatisfy { session.canModify($0) }
+            Button("Edit", systemImage: "pencil") { edit(items) }
+                .disabled(!editable || items.count != 1)
+            Button("Delete", systemImage: "trash", role: .destructive) { delete(items) }
+                .disabled(!editable)
+        } primaryAction: { ids in
+            edit(notifications.filter { ids.contains($0.id) })
+        }
+        .onDeleteCommand { delete(selectedNotifications) }
+    }
+
+    private func edit(_ items: [IntervalNotification]) {
+        guard items.count == 1, let item = items.first, session.canModify(item) else { return }
+        form = .edit(item)
+    }
+
+    private func delete(_ items: [IntervalNotification]) {
+        for item in items {
+            session.delete(item, in: modelContext)
+        }
+        selection.subtract(items.map(\.id))
     }
 }
 
 #Preview {
     ContentView()
-        .modelContainer(for: Item.self, inMemory: true)
+        .environment(SessionController(scheduler: UserNotificationScheduler()))
+        .modelContainer(for: IntervalNotification.self, inMemory: true)
 }

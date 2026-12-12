@@ -3,25 +3,24 @@ import SwiftData
 
 @main
 struct ChelboApp: App {
+    @NSApplicationDelegateAdaptor private var appDelegate: AppDelegate
+
     private let modelContainer: ModelContainer = {
         do {
-            return try ModelContainer(for: Item.self)
+            return try ModelContainer(for: IntervalNotification.self)
         } catch {
             fatalError("Could not create ModelContainer: \(error)")
         }
     }()
 
     var body: some Scene {
-        WindowGroup {
+        Window("Chelbo", id: "main") {
             ContentView()
+                .environment(appDelegate.session)
         }
         .modelContainer(modelContainer)
         .commands {
-            ItemCommands()
-        }
-
-        Settings {
-            SettingsView()
+            NotificationCommands()
         }
     }
 }
