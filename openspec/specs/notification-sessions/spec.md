@@ -20,7 +20,7 @@ The system SHALL let the user create any number of sessions, each with a name. A
 
 #### Scenario: No sessions yet
 - **WHEN** no sessions exist
-- **THEN** the session section prompts the user to create one, and notifications cannot be attached or started
+- **THEN** All Notifications is shown, and the sidebar offers to create a session
 
 ### Requirement: Session names are unique
 The system SHALL require a session name that is not empty after trimming surrounding whitespace and that differs, ignoring letter case, from every other session's name. The trimmed name SHALL be stored.
@@ -58,17 +58,21 @@ The system SHALL let the user delete a session that is not running, after confir
 - **THEN** its delete control is disabled
 
 ### Requirement: Select a session
-The system SHALL let the user choose one session from all sessions, identified by name. The session section and the attach controls SHALL reflect the selected session. The selection SHALL be remembered across launches.
+The system SHALL let the user choose a session, identified by name, in the sidebar. The detail area SHALL show that session. The chosen sidebar item SHALL be remembered across launches.
 
 #### Scenario: Switching sessions
 - **GIVEN** sessions "Work" and "Home" have different attached notifications
 - **WHEN** the user selects "Home"
-- **THEN** the session section and the list's attach controls show the membership of "Home"
+- **THEN** the detail area shows the notifications of "Home"
 
 #### Scenario: Selection survives relaunch
 - **GIVEN** "Home" is selected
 - **WHEN** the app is quit and reopened
 - **THEN** "Home" is selected and no session is running
+
+#### Scenario: Selected session is deleted
+- **WHEN** the selected session is deleted
+- **THEN** another session is selected, or All Notifications if none remains
 
 ### Requirement: Carry over the previous single session
 When upgrading from a version with a single session, the system SHALL place the previously attached notifications in a session named "Session". This SHALL happen once.
