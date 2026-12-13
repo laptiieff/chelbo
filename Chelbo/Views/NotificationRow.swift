@@ -2,8 +2,14 @@ import SwiftUI
 
 struct NotificationRow: View {
     let notification: IntervalNotification
-    let attachedCount: Int
+    let selectedSession: NotificationSession?
     @Environment(SessionController.self) private var session
+
+    private var isAttached: Bool { selectedSession?.contains(notification) ?? false }
+
+    private var canChangeAttachment: Bool {
+        selectedSession.map { !session.isLocked($0) } ?? false
+    }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -15,7 +21,7 @@ struct NotificationRow: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            if notification.isAttached && session.isRunning {
+            if !session.canModify(notification) {
                 Image(systemName: "lock.fill")
                     .foregroundStyle(.secondary)
                     .help("Locked while the session is running")
@@ -28,19 +34,20 @@ struct NotificationRow: View {
             .help("Show this notification now")
 
             Button(
-                notification.isAttached ? "Remove" : "Add to Session",
-                systemImage: notification.isAttached ? "minus.circle" : "plus.circle"
+                isAttached ? "Remove" : "Add to Session",
+                systemImage: isAttached ? "minus.circle" : "plus.circle"
             ) {
-                if notification.isAttached {
-                    session.detach(notification)
+                guard let selectedSession else { return }
+                if isAttached {
+                    session.detach(notification, from: selectedSession)
                 } else {
-                    session.attach(notification, attachedCount: attachedCount)
+                    session.attach(notification, to: selectedSession)
                 }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .disabled(session.isRunning)
-            .help(notification.isAttached ? "Remove from the session" : "Add to the session")
+            .disabled(!canChangeAttachment)
+            .help(isAttached ? "Remove from the selected session" : "Add to the selected session")
         }
         .padding(.vertical, 2)
     }

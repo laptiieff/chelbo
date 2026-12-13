@@ -17,11 +17,21 @@ struct ContentView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(SessionController.self) private var session
     @Query(sort: \IntervalNotification.createdAt, order: .reverse) private var notifications: [IntervalNotification]
+    @Query private var allSessions: [NotificationSession]
+    @AppStorage("selectedSessionID") private var selectedSessionID = ""
 
     @State private var selection: Set<UUID> = []
     @State private var form: NotificationFormMode?
+    @State private var sessionForm: SessionFormMode?
 
-    private var attachedCount: Int { notifications.filter(\.isAttached).count }
+    private var sessions: [NotificationSession] {
+        allSessions.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// The stored selection, or the first session by name if it no longer exists.
+    private var selectedSession: NotificationSession? {
+        sessions.first { $0.id.uuidString == selectedSessionID } ?? sessions.first
+    }
 
     private var selectedNotifications: [IntervalNotification] {
         notifications.filter { selection.contains($0.id) }
@@ -29,7 +39,16 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SessionSection(notifications: notifications)
+            SessionSection(
+                sessions: sessions,
+                selected: selectedSession,
+                notifications: notifications,
+                select: { selectedSessionID = $0.id.uuidString },
+                showForm: { sessionForm = $0 }
+            )
+            .sheet(item: $sessionForm) { mode in
+                SessionNameView(mode: mode) { selectedSessionID = $0.id.uuidString }
+            }
             Divider()
             notificationList
         }
@@ -38,6 +57,11 @@ struct ContentView: View {
             NotificationFormView(mode: mode)
         }
         .focusedSceneValue(\.newNotificationAction, NewNotificationAction { form = .new })
+        .focusedSceneValue(\.newSessionAction, NewSessionAction { sessionForm = .new })
+        .onChange(of: selectedSession?.id, initial: true) { _, id in
+            // Persist a fallback so a later rename can't move the selection.
+            if let id { selectedSessionID = id.uuidString }
+        }
         .task { await session.refreshAuthorization() }
         .toolbar {
             ToolbarItemGroup {
@@ -61,7 +85,7 @@ struct ContentView: View {
         List(selection: $selection) {
             Section("Notifications") {
                 ForEach(notifications) { notification in
-                    NotificationRow(notification: notification, attachedCount: attachedCount)
+                    NotificationRow(notification: notification, selectedSession: selectedSession)
                 }
             }
         }
@@ -103,5 +127,5 @@ struct ContentView: View {
 #Preview {
     ContentView()
         .environment(SessionController(scheduler: UserNotificationScheduler()))
-        .modelContainer(for: IntervalNotification.self, inMemory: true)
+        .modelContainer(for: [IntervalNotification.self, NotificationSession.self], inMemory: true)
 }

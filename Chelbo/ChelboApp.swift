@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import OSLog
 
 @main
 struct ChelboApp: App {
@@ -7,7 +8,15 @@ struct ChelboApp: App {
 
     private let modelContainer: ModelContainer = {
         do {
-            return try ModelContainer(for: IntervalNotification.self)
+            let container = try ModelContainer(for: IntervalNotification.self, NotificationSession.self)
+            do {
+                try SessionCarryOver.run(in: container.mainContext)
+            } catch {
+                // The attachment flags are still set, so the next launch retries.
+                container.mainContext.rollback()
+                Logger().error("Could not carry over the session: \(error)")
+            }
+            return container
         } catch {
             fatalError("Could not create ModelContainer: \(error)")
         }

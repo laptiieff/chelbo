@@ -2,7 +2,7 @@ import Foundation
 import SwiftData
 
 /// A user-defined notification that repeats every `intervalMinutes`
-/// while it is part of a running session.
+/// while a session containing it is running.
 @Model
 final class IntervalNotification {
     @Attribute(.unique) var id: UUID
@@ -10,9 +10,11 @@ final class IntervalNotification {
     var message: String
     var intervalMinutes: Int
     var createdAt: Date
-    /// Whether the notification is attached to the session (persisted).
-    /// Whether the session is running is never persisted.
+    /// Migration only: marked attachment to the former single session.
+    /// Read once by `SessionCarryOver`; use `sessions` instead.
     var isAttached: Bool
+    /// Sessions this notification is attached to.
+    var sessions: [NotificationSession] = []
 
     init(
         id: UUID = UUID(),

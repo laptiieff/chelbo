@@ -3,7 +3,7 @@ import Observation
 import SwiftData
 
 /// Owns the session lifecycle and enforces its rules: nothing is scheduled
-/// until `start`, attached notifications are locked while running, and the
+/// until `start`, at most one session runs, what is running is locked, and the
 /// macOS cap on scheduled notifications is respected.
 @Observable
 final class SessionController {
@@ -22,13 +22,18 @@ final class SessionController {
         var isAtLimit: Bool { attachedCount >= SessionController.systemLimit }
     }
 
-    private(set) var isRunning = false
+    /// The running session. Never persisted.
+    private(set) var runningSessionID: UUID?
+    /// Set while `start` is in flight, which can wait on the permission prompt.
+    private(set) var startingSessionID: UUID?
     private(set) var authorization: NotificationAuthorization = .notDetermined
     private(set) var errorMessage: String?
 
+    var isRunning: Bool { runningSessionID != nil }
+
     @ObservationIgnored private let scheduler: any NotificationScheduling
-    @ObservationIgnored private var isStarting = false
-    @ObservationIgnored private var sessionIntervals: [UUID: Int] = [:]
+    /// Intervals of the notifications being scheduled, keyed by id.
+    private var sessionIntervals: [UUID: Int] = [:]
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
     @ObservationIgnored private var activity: (any NSObjectProtocol)?
 
@@ -38,28 +43,36 @@ final class SessionController {
 
     // MARK: Rules
 
-    /// Attached notifications are locked (no edit, delete, or detach) while the session runs.
+    /// A running (or starting) session can't have its notifications changed, or be deleted.
+    func isLocked(_ session: NotificationSession) -> Bool {
+        session.id == runningSessionID || session.id == startingSessionID
+    }
+
+    /// Notifications of the running session can't be edited or deleted from anywhere.
     func canModify(_ notification: IntervalNotification) -> Bool {
-        !(isRunning && notification.isAttached)
+        sessionIntervals[notification.id] == nil
     }
 
     func capInfo(attachedCount: Int) -> CapInfo? {
         attachedCount > Self.warningThreshold ? CapInfo(attachedCount: attachedCount) : nil
     }
 
-    // MARK: Attach / detach / edit / delete
+    // MARK: Notifications
 
     @discardableResult
-    func attach(_ notification: IntervalNotification, attachedCount: Int) -> Bool {
-        guard !isRunning, !notification.isAttached, attachedCount < Self.systemLimit else { return false }
-        notification.isAttached = true
+    func attach(_ notification: IntervalNotification, to session: NotificationSession) -> Bool {
+        guard !isLocked(session),
+              !session.contains(notification),
+              session.notifications.count < Self.systemLimit
+        else { return false }
+        session.notifications.append(notification)
         return true
     }
 
     @discardableResult
-    func detach(_ notification: IntervalNotification) -> Bool {
-        guard canModify(notification) else { return false }
-        notification.isAttached = false
+    func detach(_ notification: IntervalNotification, from session: NotificationSession) -> Bool {
+        guard !isLocked(session) else { return false }
+        session.notifications.removeAll { $0.id == notification.id }
         return true
     }
 
@@ -73,27 +86,78 @@ final class SessionController {
     @discardableResult
     func delete(_ notification: IntervalNotification, in context: ModelContext) -> Bool {
         guard canModify(notification) else { return false }
+        // Detach first so views update without waiting for a save.
+        for session in notification.sessions {
+            session.notifications.removeAll { $0.id == notification.id }
+        }
         context.delete(notification)
         return true
     }
 
-    // MARK: Session
+    // MARK: Sessions
+
+    /// A draft for `name` that knows which names are taken. Pass the session being renamed.
+    func nameDraft(
+        _ name: String,
+        renaming session: NotificationSession? = nil,
+        in context: ModelContext
+    ) -> SessionNameDraft {
+        let others = (try? context.fetch(FetchDescriptor<NotificationSession>())) ?? []
+        return SessionNameDraft(name: name, otherNames: others.filter { $0.id != session?.id }.map(\.name))
+    }
+
+    /// Returns the new session, or nil if the name is not acceptable.
+    @discardableResult
+    func createSession(named name: String, in context: ModelContext) -> NotificationSession? {
+        let draft = nameDraft(name, in: context)
+        guard draft.isValid else { return nil }
+        let session = NotificationSession(name: draft.trimmedName)
+        context.insert(session)
+        return session
+    }
+
+    @discardableResult
+    func rename(_ session: NotificationSession, to name: String, in context: ModelContext) -> Bool {
+        let draft = nameDraft(name, renaming: session, in: context)
+        guard draft.isValid else { return false }
+        session.name = draft.trimmedName
+        return true
+    }
+
+    /// Deletes the session but none of its notifications.
+    @discardableResult
+    func delete(_ session: NotificationSession, in context: ModelContext) -> Bool {
+        guard !isLocked(session) else { return false }
+        session.notifications.removeAll()
+        context.delete(session)
+        return true
+    }
+
+    // MARK: Running
 
     func refreshAuthorization() async {
         authorization = await scheduler.authorizationStatus()
     }
 
     @discardableResult
-    func start(attached: [IntervalNotification]) async -> Bool {
-        guard !isRunning, !isStarting, !attached.isEmpty, attached.count <= Self.systemLimit else { return false }
-        isStarting = true
-        defer { isStarting = false }
+    func start(_ session: NotificationSession) async -> Bool {
+        let notifications = session.notifications
+        guard !isRunning, startingSessionID == nil,
+              !notifications.isEmpty, notifications.count <= Self.systemLimit
+        else { return false }
+        startingSessionID = session.id
+        defer { startingSessionID = nil }
+        // Locks these notifications before the first suspension point.
+        sessionIntervals = Dictionary(
+            notifications.map { ($0.id, $0.intervalMinutes) },
+            uniquingKeysWith: { first, _ in first }
+        )
         errorMessage = nil
         await ensureAuthorization()
         // A leftover from an earlier session would silence the first delivery.
-        scheduler.removeDelivered(ids: attached.map(\.id))
+        scheduler.removeDelivered(ids: notifications.map(\.id))
         do {
-            for notification in attached {
+            for notification in notifications {
                 try await scheduler.schedule(
                     ScheduledNotification(
                         id: notification.id,
@@ -103,25 +167,22 @@ final class SessionController {
                     )
                 )
             }
-            sessionIntervals = Dictionary(
-                attached.map { ($0.id, $0.intervalMinutes) },
-                uniquingKeysWith: { first, _ in first }
-            )
-            isRunning = true
+            runningSessionID = session.id
             beginCleanup()
             return true
         } catch {
             scheduler.cancelAll()
+            sessionIntervals = [:]
             errorMessage = error.localizedDescription
             return false
         }
     }
 
-    /// Ends the session and cancels every scheduled notification.
+    /// Ends the running session and cancels every scheduled notification.
     func stop() {
         endCleanup()
         scheduler.cancelAll()
-        isRunning = false
+        runningSessionID = nil
     }
 
     // MARK: Delivered notifications

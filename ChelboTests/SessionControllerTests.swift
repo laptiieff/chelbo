@@ -14,10 +14,15 @@ final class FakeScheduler: NotificationScheduling {
     var deliveredList: [DeliveredNotification] = []
     var removedIDs: [UUID] = []
     var events: [String] = []
+    /// Runs while the controller is waiting for authorization.
+    var whileAuthorizing: (() -> Void)?
 
     struct Failure: Error {}
 
-    func authorizationStatus() async -> NotificationAuthorization { status }
+    func authorizationStatus() async -> NotificationAuthorization {
+        whileAuthorizing?()
+        return status
+    }
 
     func requestAuthorization() async -> NotificationAuthorization {
         requestCount += 1
@@ -58,13 +63,20 @@ struct SessionControllerTests {
     init() throws {
         controller = SessionController(scheduler: scheduler)
         let config = ModelConfiguration(isStoredInMemoryOnly: true)
-        context = ModelContext(try ModelContainer(for: IntervalNotification.self, configurations: config))
+        context = ModelContext(try ModelContainer(for: IntervalNotification.self, NotificationSession.self, configurations: config))
     }
 
-    private func make(_ title: String, minutes: Int = 5, attached: Bool = false) -> IntervalNotification {
-        let item = IntervalNotification(title: title, intervalMinutes: minutes, isAttached: attached)
+    private func make(_ title: String, minutes: Int = 5) -> IntervalNotification {
+        let item = IntervalNotification(title: title, intervalMinutes: minutes)
         context.insert(item)
         return item
+    }
+
+    private func makeSession(_ name: String = "Work", _ notifications: [IntervalNotification] = []) -> NotificationSession {
+        let session = NotificationSession(name: name)
+        context.insert(session)
+        session.notifications = notifications
+        return session
     }
 
     // MARK: Scheduling
@@ -76,27 +88,41 @@ struct SessionControllerTests {
         #expect(!controller.isRunning)
     }
 
-    @Test func startSchedulesOnlyAttached() async {
-        let a = make("A", minutes: 5, attached: true)
-        let b = make("B", minutes: 10, attached: true)
-        _ = make("C", attached: false)
+    @Test func startSchedulesOnlyTheChosenSession() async {
+        let a = make("A", minutes: 5)
+        let b = make("B", minutes: 10)
+        let work = makeSession("Work", [a, b])
+        _ = makeSession("Home", [make("C")])
 
-        let started = await controller.start(attached: [a, b])
+        let started = await controller.start(work)
 
         #expect(started)
-        #expect(controller.isRunning)
+        #expect(controller.runningSessionID == work.id)
         #expect(scheduler.scheduled.map(\.intervalMinutes).sorted() == [5, 10])
         #expect(Set(scheduler.scheduled.map(\.id)) == [a.id, b.id])
     }
 
-    @Test func startWithNothingAttachedDoesNothing() async {
-        #expect(await controller.start(attached: []) == false)
+    @Test func emptySessionDoesNotStart() async {
+        #expect(await controller.start(makeSession()) == false)
         #expect(!controller.isRunning)
     }
 
+    @Test func onlyOneSessionRunsAtATime() async {
+        let work = makeSession("Work", [make("A")])
+        let home = makeSession("Home", [make("B")])
+        await controller.start(work)
+
+        #expect(await controller.start(home) == false)
+        #expect(controller.runningSessionID == work.id)
+        #expect(scheduler.scheduled.count == 1)
+
+        controller.stop()
+        #expect(await controller.start(home))
+        #expect(controller.runningSessionID == home.id)
+    }
+
     @Test func stopCancelsEverything() async {
-        let a = make("A", attached: true)
-        await controller.start(attached: [a])
+        await controller.start(makeSession("Work", [make("A")]))
         controller.stop()
         #expect(!controller.isRunning)
         #expect(scheduler.scheduled.isEmpty)
@@ -105,26 +131,52 @@ struct SessionControllerTests {
 
     @Test func failedStartRollsBack() async {
         scheduler.failScheduling = true
-        let a = make("A", attached: true)
-        #expect(await controller.start(attached: [a]) == false)
+        let a = make("A")
+        let work = makeSession("Work", [a])
+        #expect(await controller.start(work) == false)
         #expect(!controller.isRunning)
         #expect(controller.errorMessage != nil)
         #expect(scheduler.cancelAllCount == 1)
+        #expect(controller.canModify(a))
+        #expect(!controller.isLocked(work))
+    }
+
+    @Test func changesAreRefusedWhileStarting() async {
+        let a = make("A")
+        let free = make("B")
+        let work = makeSession("Work", [a])
+        let home = makeSession("Home", [free])
+        var checked = false
+        scheduler.whileAuthorizing = {
+            checked = true
+            #expect(!controller.attach(free, to: work))
+            #expect(!controller.detach(a, from: work))
+            #expect(!controller.delete(a, in: context))
+            #expect(!controller.delete(work, in: context))
+            #expect(controller.startingSessionID == work.id)
+        }
+
+        await controller.start(work)
+
+        #expect(checked)
+        #expect(controller.startingSessionID == nil)
+        #expect(work.notifications.map(\.id) == [a.id])
+        #expect(home.notifications.map(\.id) == [free.id])
     }
 
     // MARK: Repeat cleanup
 
     @Test func startRemovesLeftoversBeforeScheduling() async {
-        let a = make("A", attached: true)
-        await controller.start(attached: [a])
+        let a = make("A")
+        await controller.start(makeSession("Work", [a]))
         #expect(scheduler.events == ["removeDelivered", "schedule"])
         #expect(scheduler.removedIDs == [a.id])
     }
 
     @Test(arguments: [(age: 49.0, removed: false), (age: 50.0, removed: true), (age: 90.0, removed: true)])
     func removesDeliveredOnlyShortlyBeforeRepeat(age: Double, removed: Bool) async {
-        let a = make("A", minutes: 1, attached: true)
-        await controller.start(attached: [a])
+        let a = make("A", minutes: 1)
+        await controller.start(makeSession("Work", [a]))
         scheduler.removedIDs = []
         let now = Date.now
         scheduler.deliveredList = [DeliveredNotification(id: a.id, date: now.addingTimeInterval(-age))]
@@ -135,8 +187,7 @@ struct SessionControllerTests {
     }
 
     @Test func ignoresNotificationsOutsideTheSession() async {
-        let a = make("A", attached: true)
-        await controller.start(attached: [a])
+        await controller.start(makeSession("Work", [make("A")]))
         scheduler.removedIDs = []
         scheduler.deliveredList = [DeliveredNotification(id: UUID(), date: .distantPast)]
 
@@ -146,8 +197,8 @@ struct SessionControllerTests {
     }
 
     @Test func nothingIsRemovedAfterStop() async {
-        let a = make("A", attached: true)
-        await controller.start(attached: [a])
+        let a = make("A")
+        await controller.start(makeSession("Work", [a]))
         controller.stop()
         scheduler.removedIDs = []
         scheduler.deliveredList = [DeliveredNotification(id: a.id, date: .distantPast)]
@@ -159,42 +210,113 @@ struct SessionControllerTests {
 
     // MARK: Lock
 
-    @Test func attachedNotificationsAreLockedWhileRunning() async {
-        let attached = make("A", attached: true)
-        let free = make("B", attached: false)
-        await controller.start(attached: [attached])
+    @Test func runningSessionIsLocked() async {
+        let attached = make("A")
+        let free = make("B")
+        let work = makeSession("Work", [attached])
+        await controller.start(work)
 
         #expect(!controller.update(attached, with: NotificationDraft(title: "X")))
         #expect(!controller.delete(attached, in: context))
-        #expect(!controller.detach(attached))
-        #expect(!controller.attach(free, attachedCount: 1))
+        #expect(!controller.detach(attached, from: work))
+        #expect(!controller.attach(free, to: work))
+        #expect(!controller.delete(work, in: context))
         #expect(attached.title == "A")
-        #expect(attached.isAttached)
-        #expect(!free.isAttached)
+        #expect(work.notifications.map(\.id) == [attached.id])
     }
 
-    @Test func unattachedNotificationsStayEditableWhileRunning() async {
-        let attached = make("A", attached: true)
+    @Test func otherSessionsStayEditableWhileRunning() async {
+        let shared = make("A")
         let free = make("B")
-        await controller.start(attached: [attached])
+        let work = makeSession("Work", [shared])
+        let home = makeSession("Home")
+        await controller.start(work)
 
+        #expect(controller.attach(shared, to: home))
+        #expect(controller.attach(free, to: home))
+        #expect(controller.detach(shared, from: home))
         #expect(controller.update(free, with: NotificationDraft(title: "B2")))
         #expect(free.title == "B2")
         #expect(controller.delete(free, in: context))
+        #expect(home.notifications.isEmpty)
+        #expect(controller.delete(home, in: context))
+        #expect(work.notifications.map(\.id) == [shared.id])
+        #expect(scheduler.scheduled.map(\.id) == [shared.id])
     }
 
     @Test func lockReleasesAfterStop() async {
-        let attached = make("A", attached: true)
-        await controller.start(attached: [attached])
+        let attached = make("A")
+        let work = makeSession("Work", [attached])
+        await controller.start(work)
         controller.stop()
-        #expect(controller.detach(attached))
-        #expect(!attached.isAttached)
+        #expect(controller.canModify(attached))
+        #expect(controller.detach(attached, from: work))
+        #expect(work.notifications.isEmpty)
     }
 
     @Test func invalidDraftIsRejected() {
         let item = make("A")
         #expect(!controller.update(item, with: NotificationDraft(title: " ")))
         #expect(item.title == "A")
+    }
+
+    @Test func deletingANotificationRemovesItFromEverySession() {
+        let a = make("A")
+        let work = makeSession("Work", [a])
+        let home = makeSession("Home", [a])
+
+        #expect(controller.delete(a, in: context))
+
+        #expect(work.notifications.isEmpty)
+        #expect(home.notifications.isEmpty)
+    }
+
+    // MARK: Session management
+
+    @Test func createTrimsTheName() throws {
+        let session = try #require(controller.createSession(named: "  Work \n", in: context))
+        #expect(session.name == "Work")
+        #expect(session.notifications.isEmpty)
+    }
+
+    @Test(arguments: ["", "   ", "work", " WORK "])
+    func createRefusesInvalidNames(name: String) throws {
+        _ = makeSession("Work")
+        #expect(controller.createSession(named: name, in: context) == nil)
+        #expect(try context.fetchCount(FetchDescriptor<NotificationSession>()) == 1)
+    }
+
+    @Test func renameRunningSessionKeepsItRunning() async {
+        let a = make("A")
+        let work = makeSession("work", [a])
+        await controller.start(work)
+
+        #expect(controller.rename(work, to: "Work", in: context))
+        #expect(controller.rename(work, to: "Focus", in: context))
+
+        #expect(work.name == "Focus")
+        #expect(work.notifications.map(\.id) == [a.id])
+        #expect(controller.runningSessionID == work.id)
+    }
+
+    @Test func renameRefusesInvalidNames() {
+        let work = makeSession("Work")
+        _ = makeSession("Home")
+        #expect(!controller.rename(work, to: "home", in: context))
+        #expect(!controller.rename(work, to: " ", in: context))
+        #expect(work.name == "Work")
+    }
+
+    @Test func deletingASessionKeepsItsNotifications() throws {
+        let a = make("A")
+        let work = makeSession("Work", [a])
+        let home = makeSession("Home", [a])
+
+        #expect(controller.delete(work, in: context))
+
+        #expect(try context.fetchCount(FetchDescriptor<NotificationSession>()) == 1)
+        #expect(try context.fetchCount(FetchDescriptor<IntervalNotification>()) == 1)
+        #expect(home.notifications.map(\.id) == [a.id])
     }
 
     // MARK: Cap
@@ -207,13 +329,16 @@ struct SessionControllerTests {
         #expect(controller.capInfo(attachedCount: 64)?.isAtLimit == true)
     }
 
-    @Test func attachRefusedAtLimit() {
+    @Test func capAppliesPerSession() {
         let items = (0..<65).map { make("N\($0)") }
-        for (index, item) in items.prefix(64).enumerated() {
-            #expect(controller.attach(item, attachedCount: index))
+        let work = makeSession("Work")
+        let home = makeSession("Home")
+        for item in items.prefix(64) {
+            #expect(controller.attach(item, to: work))
         }
-        #expect(!controller.attach(items[64], attachedCount: 64))
-        #expect(!items[64].isAttached)
+        #expect(!controller.attach(items[64], to: work))
+        #expect(work.notifications.count == 64)
+        #expect(controller.attach(items[64], to: home))
     }
 
     // MARK: Test button
@@ -227,8 +352,7 @@ struct SessionControllerTests {
     }
 
     @Test func testWorksWhileSessionRuns() async {
-        let a = make("A", attached: true)
-        await controller.start(attached: [a])
+        await controller.start(makeSession("Work", [make("A")]))
         await controller.test(title: "T", message: "")
         #expect(controller.isRunning)
         #expect(scheduler.scheduled.count == 1)
@@ -239,16 +363,14 @@ struct SessionControllerTests {
 
     @Test func startRequestsAuthorizationWhenUndetermined() async {
         scheduler.status = .notDetermined
-        let a = make("A", attached: true)
-        await controller.start(attached: [a])
+        await controller.start(makeSession("Work", [make("A")]))
         #expect(scheduler.requestCount == 1)
         #expect(controller.authorization == .authorized)
     }
 
     @Test func deniedPermissionIsReported() async {
         scheduler.status = .denied
-        let a = make("A", attached: true)
-        await controller.start(attached: [a])
+        await controller.start(makeSession("Work", [make("A")]))
         #expect(controller.authorization == .denied)
         #expect(scheduler.requestCount == 0)
     }

@@ -3,6 +3,7 @@ import SwiftUI
 /// Lets menu commands act on the focused window's content.
 extension FocusedValues {
     @Entry var newNotificationAction: NewNotificationAction?
+    @Entry var newSessionAction: NewSessionAction?
 }
 
 /// Wraps the closure so it can be stored as a focused value without
@@ -14,8 +15,16 @@ struct NewNotificationAction: Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool { true }
 }
 
+struct NewSessionAction: Equatable {
+    let perform: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool { true }
+}
+
 struct NotificationCommands: Commands {
     @FocusedValue(\.newNotificationAction) private var newNotification
+
+    @FocusedValue(\.newSessionAction) private var newSession
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -24,6 +33,12 @@ struct NotificationCommands: Commands {
             }
             .keyboardShortcut("n")
             .disabled(newNotification == nil)
+
+            Button("New Session", systemImage: "rectangle.stack.badge.plus") {
+                newSession?.perform()
+            }
+            .keyboardShortcut("n", modifiers: [.command, .shift])
+            .disabled(newSession == nil)
         }
     }
 }
