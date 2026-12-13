@@ -1,0 +1,89 @@
+# Spec Delta
+
+## Purpose
+
+Lets the user keep several named sessions, each with its own set of attached notifications, and choose which one to start.
+
+## ADDED Requirements
+
+### Requirement: Create a session
+The system SHALL let the user create any number of sessions, each with a name. A new session SHALL have no attached notifications and SHALL become the selected session.
+
+#### Scenario: Session is created
+- **WHEN** the user enters a name that no other session has and confirms
+- **THEN** the session is saved, selected, empty, and not running
+
+#### Scenario: Create while a session runs
+- **GIVEN** a session is running
+- **WHEN** the user creates another session
+- **THEN** it is created and selected, and the running session is unaffected
+
+#### Scenario: No sessions yet
+- **WHEN** no sessions exist
+- **THEN** the session section prompts the user to create one, and notifications cannot be attached or started
+
+### Requirement: Session names are unique
+The system SHALL require a session name that is not empty after trimming surrounding whitespace and that differs, ignoring letter case, from every other session's name. The trimmed name SHALL be stored.
+
+#### Scenario: Empty name is rejected
+- **WHEN** the name is empty or only whitespace
+- **THEN** the system prevents saving and indicates that a name is required
+
+#### Scenario: Duplicate name is rejected
+- **GIVEN** a session named "Work" exists
+- **WHEN** the user tries to save another session as " work "
+- **THEN** the system prevents saving and indicates that the name is already used
+
+### Requirement: Rename a session
+The system SHALL let the user rename a session, including the running one, under the same name rules as creation. Renaming SHALL NOT change its attached notifications or its running state.
+
+#### Scenario: Rename is saved
+- **WHEN** the user enters a new valid name and confirms
+- **THEN** the session is shown under the new name with the same attached notifications
+
+#### Scenario: Change only the letter case
+- **WHEN** the user renames "work" to "Work"
+- **THEN** the change is saved
+
+### Requirement: Delete a session
+The system SHALL let the user delete a session that is not running, after confirmation. Deleting a session SHALL NOT delete any notification.
+
+#### Scenario: Session is deleted
+- **WHEN** the user deletes a session and confirms
+- **THEN** it is removed, its notifications stay in the list and in other sessions, and another session is selected if one remains
+
+#### Scenario: Running session cannot be deleted
+- **GIVEN** a session is running
+- **WHEN** that session is selected
+- **THEN** its delete control is disabled
+
+### Requirement: Select a session
+The system SHALL let the user choose one session from all sessions, identified by name. The session section and the attach controls SHALL reflect the selected session. The selection SHALL be remembered across launches.
+
+#### Scenario: Switching sessions
+- **GIVEN** sessions "Work" and "Home" have different attached notifications
+- **WHEN** the user selects "Home"
+- **THEN** the session section and the list's attach controls show the membership of "Home"
+
+#### Scenario: Selection survives relaunch
+- **GIVEN** "Home" is selected
+- **WHEN** the app is quit and reopened
+- **THEN** "Home" is selected and no session is running
+
+### Requirement: Carry over the previous single session
+When upgrading from a version with a single session, the system SHALL place the previously attached notifications in a session named "Session". This SHALL happen once.
+
+#### Scenario: Attached notifications are kept
+- **GIVEN** notifications were attached before the update
+- **WHEN** the updated app is first launched
+- **THEN** a session named "Session" exists, is selected, and contains exactly those notifications
+
+#### Scenario: Nothing was attached
+- **GIVEN** no notification was attached before the update
+- **WHEN** the updated app is first launched
+- **THEN** no session is created and all notifications are listed
+
+#### Scenario: Deleted carried-over session stays deleted
+- **GIVEN** the user deleted the carried-over session
+- **WHEN** the app is relaunched
+- **THEN** it is not recreated
