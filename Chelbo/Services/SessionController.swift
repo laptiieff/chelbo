@@ -26,19 +26,23 @@ final class SessionController {
     private(set) var runningSessionID: UUID?
     /// Set while `start` is in flight, which can wait on the permission prompt.
     private(set) var startingSessionID: UUID?
+    /// When the running session was started. Nil while nothing runs.
+    private(set) var startedAt: Date?
     private(set) var authorization: NotificationAuthorization = .notDetermined
     private(set) var errorMessage: String?
 
     var isRunning: Bool { runningSessionID != nil }
 
     @ObservationIgnored private let scheduler: any NotificationScheduling
+    @ObservationIgnored private let now: () -> Date
     /// Intervals of the notifications being scheduled, keyed by id.
     private var sessionIntervals: [UUID: Int] = [:]
     @ObservationIgnored private var cleanupTask: Task<Void, Never>?
     @ObservationIgnored private var activity: (any NSObjectProtocol)?
 
-    init(scheduler: any NotificationScheduling) {
+    init(scheduler: any NotificationScheduling, now: @escaping () -> Date = { .now }) {
         self.scheduler = scheduler
+        self.now = now
     }
 
     // MARK: Rules
@@ -53,18 +57,51 @@ final class SessionController {
         sessionIntervals[notification.id] == nil
     }
 
+    /// Whether one more notification can be attached to the session.
+    func canAdd(to session: NotificationSession) -> Bool {
+        !isLocked(session) && session.notifications.count < Self.systemLimit
+    }
+
     func capInfo(attachedCount: Int) -> CapInfo? {
         attachedCount > Self.warningThreshold ? CapInfo(attachedCount: attachedCount) : nil
     }
 
     // MARK: Notifications
 
+    /// Saves a new notification and attaches it to `session`. A session that
+    /// can't take it leaves the notification saved but unattached.
+    @discardableResult
+    func create(
+        _ draft: NotificationDraft,
+        for session: NotificationSession? = nil,
+        in context: ModelContext
+    ) -> IntervalNotification? {
+        guard draft.isValid else { return nil }
+        let notification = IntervalNotification(draft: draft)
+        context.insert(notification)
+        if let session {
+            attach(notification, to: session)
+        }
+        return notification
+    }
+
+    /// Copies a notification, attaching the copy to `session` if given.
+    /// Does nothing if that session can't take it.
+    @discardableResult
+    func duplicate(
+        _ notification: IntervalNotification,
+        into session: NotificationSession? = nil,
+        in context: ModelContext
+    ) -> IntervalNotification? {
+        if let session, !canAdd(to: session) { return nil }
+        var draft = notification.draft
+        draft.title = String(localized: "\(notification.title) copy")
+        return create(draft, for: session, in: context)
+    }
+
     @discardableResult
     func attach(_ notification: IntervalNotification, to session: NotificationSession) -> Bool {
-        guard !isLocked(session),
-              !session.contains(notification),
-              session.notifications.count < Self.systemLimit
-        else { return false }
+        guard canAdd(to: session), !session.contains(notification) else { return false }
         session.notifications.append(notification)
         return true
     }
@@ -156,6 +193,8 @@ final class SessionController {
         await ensureAuthorization()
         // A leftover from an earlier session would silence the first delivery.
         scheduler.removeDelivered(ids: notifications.map(\.id))
+        // Countdowns are measured from here, not from before the permission prompt.
+        let start = now()
         do {
             for notification in notifications {
                 try await scheduler.schedule(
@@ -167,6 +206,7 @@ final class SessionController {
                     )
                 )
             }
+            startedAt = start
             runningSessionID = session.id
             beginCleanup()
             return true
@@ -183,6 +223,7 @@ final class SessionController {
         endCleanup()
         scheduler.cancelAll()
         runningSessionID = nil
+        startedAt = nil
     }
 
     // MARK: Delivered notifications

@@ -16,7 +16,7 @@ nonisolated struct NotificationDraft: Equatable {
         var message: String {
             switch self {
             case .titleRequired:
-                String(localized: "Enter a title.")
+                String(localized: "Enter a name.")
             case .intervalOutOfRange:
                 String(localized: "The interval must be a whole number of minutes from 1 to 10,080.")
             }

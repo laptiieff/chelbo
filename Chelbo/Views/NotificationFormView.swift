@@ -28,40 +28,50 @@ struct NotificationFormView: View {
         }
     }
 
+    private var confirmTitle: LocalizedStringKey {
+        switch mode {
+        case .new: "Add"
+        case .edit: "Save"
+        }
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 20) {
+            Text(heading)
+                .font(.title3.bold())
+
             Form {
-                Section {
-                    TextField("Title", text: $draft.title)
-                        .onChange(of: draft.title) { titleEdited = true }
-                    TextField("Message", text: $draft.message, axis: .vertical)
-                        .lineLimit(2...4)
-                    LabeledContent("Repeat every") {
-                        HStack {
-                            TextField("Minutes", value: $draft.intervalMinutes, format: .number)
-                                .labelsHidden()
-                                .multilineTextAlignment(.trailing)
-                                .frame(width: 70)
-                            Text("minutes")
-                            Stepper("Minutes", value: $draft.intervalMinutes, in: NotificationDraft.intervalRange)
-                                .labelsHidden()
-                        }
-                    }
-                } header: {
-                    Text(heading)
-                } footer: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(visibleIssues, id: \.message) { issue in
-                            Label(issue.message, systemImage: "exclamationmark.circle")
-                                .foregroundStyle(.red)
-                        }
+                TextField("Name:", text: $draft.title)
+                    .onChange(of: draft.title) { titleEdited = true }
+                TextField("Message:", text: $draft.message, axis: .vertical)
+                    .lineLimit(2...4)
+                LabeledContent("Repeat every:") {
+                    HStack {
+                        TextField("Minutes", value: $draft.intervalMinutes, format: .number)
+                            .labelsHidden()
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 56)
+                        Stepper("Minutes", value: $draft.intervalMinutes, in: NotificationDraft.intervalRange)
+                            .labelsHidden()
+                        Text("minutes")
                     }
                 }
             }
-            .formStyle(.grouped)
+            .textFieldStyle(.roundedBorder)
+            .controlSize(.large)
+
+            if !visibleIssues.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(visibleIssues, id: \.message) { issue in
+                        Label(issue.message, systemImage: "exclamationmark.circle")
+                            .foregroundStyle(.red)
+                    }
+                }
+                .font(.callout)
+            }
 
             HStack {
-                Button("Test", systemImage: "bell.badge") {
+                Button("Send Test") {
                     Task { await session.test(title: draft.trimmedTitle, message: draft.message) }
                 }
                 .disabled(!draft.isTitleValid)
@@ -69,13 +79,15 @@ struct NotificationFormView: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("Save", action: save)
+                Button(confirmTitle, action: save)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!draft.isValid)
             }
-            .padding()
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
         }
-        .frame(width: 440)
+        .padding(20)
+        .frame(width: 400)
     }
 
     private var visibleIssues: [NotificationDraft.Issue] {
@@ -84,8 +96,8 @@ struct NotificationFormView: View {
 
     private func save() {
         switch mode {
-        case .new:
-            modelContext.insert(IntervalNotification(draft: draft))
+        case .new(let target):
+            guard session.create(draft, for: target, in: modelContext) != nil else { return }
         case .edit(let notification):
             guard session.update(notification, with: draft) else { return }
         }

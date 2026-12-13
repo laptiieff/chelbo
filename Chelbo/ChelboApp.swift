@@ -28,6 +28,7 @@ struct ChelboApp: App {
                 .environment(appDelegate.session)
         }
         .modelContainer(modelContainer)
+        .defaultSize(width: 900, height: 560)
         .commands {
             NotificationCommands()
         }

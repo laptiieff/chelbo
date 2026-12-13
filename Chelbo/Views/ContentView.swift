@@ -2,7 +2,8 @@ import SwiftUI
 import SwiftData
 
 enum NotificationFormMode: Identifiable {
-    case new
+    /// A new notification, attached to the session if there is one.
+    case new(NotificationSession?)
     case edit(IntervalNotification)
 
     var id: String {
@@ -18,109 +19,104 @@ struct ContentView: View {
     @Environment(SessionController.self) private var session
     @Query(sort: \IntervalNotification.createdAt, order: .reverse) private var notifications: [IntervalNotification]
     @Query private var allSessions: [NotificationSession]
-    @AppStorage("selectedSessionID") private var selectedSessionID = ""
+    /// A `SidebarItem`. The key predates the sidebar, so an earlier selection carries over.
+    @AppStorage("selectedSessionID") private var storedSelection = ""
 
-    @State private var selection: Set<UUID> = []
+    @State private var tableSelection: Set<UUID> = []
     @State private var form: NotificationFormMode?
     @State private var sessionForm: SessionFormMode?
+    @State private var sessionToDelete: NotificationSession?
 
     private var sessions: [NotificationSession] {
         allSessions.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    /// The stored selection, or the first session by name if it no longer exists.
-    private var selectedSession: NotificationSession? {
-        sessions.first { $0.id.uuidString == selectedSessionID } ?? sessions.first
+    private var selection: SidebarItem {
+        SidebarItem.resolve(storedSelection, sessionIDs: sessions.map(\.id))
     }
 
-    private var selectedNotifications: [IntervalNotification] {
-        notifications.filter { selection.contains($0.id) }
+    private var selectedSession: NotificationSession? {
+        guard case .session(let id) = selection else { return nil }
+        return sessions.first { $0.id == id }
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            SessionSection(
+        NavigationSplitView {
+            SidebarView(
                 sessions: sessions,
-                selected: selectedSession,
-                notifications: notifications,
-                select: { selectedSessionID = $0.id.uuidString },
-                showForm: { sessionForm = $0 }
+                notificationCount: notifications.count,
+                selection: Binding(get: { selection }, set: { storedSelection = $0.storedValue }),
+                showForm: { sessionForm = $0 },
+                confirmDelete: { sessionToDelete = $0 }
             )
-            .sheet(item: $sessionForm) { mode in
-                SessionNameView(mode: mode) { selectedSessionID = $0.id.uuidString }
-            }
-            Divider()
-            notificationList
+            .navigationSplitViewColumnWidth(min: 180, ideal: 208, max: 320)
+        } detail: {
+            detail
         }
-        .frame(minWidth: 580, minHeight: 480)
+        .frame(minWidth: 720, minHeight: 420)
         .sheet(item: $form) { mode in
             NotificationFormView(mode: mode)
         }
-        .focusedSceneValue(\.newNotificationAction, NewNotificationAction { form = .new })
+        .sheet(item: $sessionForm) { mode in
+            SessionNameView(mode: mode) { storedSelection = SidebarItem.session($0.id).storedValue }
+        }
+        .confirmationDialog(
+            "Delete the session “\(sessionToDelete?.name ?? "")”?",
+            isPresented: Binding(get: { sessionToDelete != nil }, set: { if !$0 { sessionToDelete = nil } }),
+            presenting: sessionToDelete
+        ) { doomed in
+            Button("Delete", role: .destructive) { session.delete(doomed, in: modelContext) }
+        } message: { _ in
+            Text("Its notifications stay in All Notifications.")
+        }
+        .focusedSceneValue(\.newNotificationAction, newNotificationAction)
         .focusedSceneValue(\.newSessionAction, NewSessionAction { sessionForm = .new })
-        .onChange(of: selectedSession?.id, initial: true) { _, id in
-            // Persist a fallback so a later rename can't move the selection.
-            if let id { selectedSessionID = id.uuidString }
+        .focusedSceneValue(\.duplicateAction, duplicateAction)
+        .onChange(of: sessions.map(\.id), initial: true) {
+            // Persist a session fallback so a later rename can't move the selection.
+            // Only when the list changes: a just created session is selected before
+            // the query returns it, and must not be overwritten meanwhile.
+            if case .session = selection { storedSelection = selection.storedValue }
         }
         .task { await session.refreshAuthorization() }
-        .toolbar {
-            ToolbarItemGroup {
-                Button("New Notification", systemImage: "plus") { form = .new }
-                    .help("Create a notification")
-                Button("Edit", systemImage: "pencil") { edit(selectedNotifications) }
-                    .help("Edit the selected notification")
-                    .disabled(!canModifySelection || selectedNotifications.count != 1)
-                Button("Delete", systemImage: "trash") { delete(selectedNotifications) }
-                    .help("Delete the selected notifications")
-                    .disabled(!canModifySelection || selectedNotifications.isEmpty)
+    }
+
+    @ViewBuilder
+    private var detail: some View {
+        if let selectedSession {
+            SessionDetailView(
+                selected: selectedSession,
+                sessions: sessions,
+                notifications: notifications.filter { selectedSession.contains($0) },
+                showForm: { form = $0 },
+                showSessionForm: { sessionForm = $0 },
+                confirmDelete: { sessionToDelete = $0 }
+            )
+        } else {
+            AllNotificationsView(
+                notifications: notifications,
+                sessions: sessions,
+                selection: $tableSelection,
+                showForm: { form = $0 }
+            )
+        }
+    }
+
+    private var newNotificationAction: NewNotificationAction {
+        let target = selectedSession
+        return NewNotificationAction(sessionID: target?.id) { form = .new(target) }
+    }
+
+    /// Duplicates the rows selected in the table.
+    private var duplicateAction: DuplicateAction? {
+        guard selection == .allNotifications else { return nil }
+        let items = notifications.filter { tableSelection.contains($0.id) }
+        guard !items.isEmpty else { return nil }
+        return DuplicateAction(ids: items.map(\.id)) {
+            for item in items {
+                session.duplicate(item, in: modelContext)
             }
         }
-    }
-
-    private var canModifySelection: Bool {
-        selectedNotifications.allSatisfy { session.canModify($0) }
-    }
-
-    private var notificationList: some View {
-        List(selection: $selection) {
-            Section("Notifications") {
-                ForEach(notifications) { notification in
-                    NotificationRow(notification: notification, selectedSession: selectedSession)
-                }
-            }
-        }
-        .overlay {
-            if notifications.isEmpty {
-                ContentUnavailableView(
-                    "No Notifications",
-                    systemImage: "bell",
-                    description: Text("Create a notification with the + button or ⌘N.")
-                )
-            }
-        }
-        .contextMenu(forSelectionType: UUID.self) { ids in
-            let items = notifications.filter { ids.contains($0.id) }
-            let editable = !items.isEmpty && items.allSatisfy { session.canModify($0) }
-            Button("Edit", systemImage: "pencil") { edit(items) }
-                .disabled(!editable || items.count != 1)
-            Button("Delete", systemImage: "trash", role: .destructive) { delete(items) }
-                .disabled(!editable)
-        } primaryAction: { ids in
-            edit(notifications.filter { ids.contains($0.id) })
-        }
-        .onDeleteCommand { delete(selectedNotifications) }
-    }
-
-    private func edit(_ items: [IntervalNotification]) {
-        guard items.count == 1, let item = items.first, session.canModify(item) else { return }
-        form = .edit(item)
-    }
-
-    private func delete(_ items: [IntervalNotification]) {
-        for item in items {
-            session.delete(item, in: modelContext)
-        }
-        selection.subtract(items.map(\.id))
     }
 }
 

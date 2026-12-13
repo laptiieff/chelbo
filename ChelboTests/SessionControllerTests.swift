@@ -208,6 +208,77 @@ struct SessionControllerTests {
         #expect(scheduler.removedIDs.isEmpty)
     }
 
+    // MARK: Start time
+
+    @Test func startRecordsTheTimeAndStopClearsIt() async {
+        let time = Date(timeIntervalSince1970: 500)
+        let controller = SessionController(scheduler: scheduler, now: { time })
+        #expect(controller.startedAt == nil)
+
+        await controller.start(makeSession("Work", [make("A")]))
+        #expect(controller.startedAt == time)
+
+        controller.stop()
+        #expect(controller.startedAt == nil)
+    }
+
+    @Test func failedStartRecordsNoTime() async {
+        scheduler.failScheduling = true
+        await controller.start(makeSession("Work", [make("A")]))
+        #expect(controller.startedAt == nil)
+    }
+
+    // MARK: Create and duplicate
+
+    @Test func createAttachesToTheGivenSession() throws {
+        let work = makeSession("Work")
+        let item = try #require(controller.create(NotificationDraft(title: " A "), for: work, in: context))
+        #expect(item.title == "A")
+        #expect(work.notifications.map(\.id) == [item.id])
+    }
+
+    @Test func createWithoutSessionLeavesItUnattached() throws {
+        let item = try #require(controller.create(NotificationDraft(title: "A"), in: context))
+        #expect(item.sessions.isEmpty)
+        #expect(controller.create(NotificationDraft(title: " "), in: context) == nil)
+    }
+
+    @Test func createForARunningSessionSavesWithoutAttaching() async throws {
+        let work = makeSession("Work", [make("A")])
+        await controller.start(work)
+
+        #expect(controller.create(NotificationDraft(title: "B"), for: work, in: context) != nil)
+
+        #expect(work.notifications.count == 1)
+        #expect(try context.fetchCount(FetchDescriptor<IntervalNotification>()) == 2)
+    }
+
+    @Test func duplicateCopiesAndAttaches() throws {
+        let original = make("Carbs", minutes: 20)
+        original.message = "Eat"
+        let work = makeSession("Work", [original])
+
+        let copy = try #require(controller.duplicate(original, into: work, in: context))
+
+        #expect(copy.id != original.id)
+        #expect(copy.draft == NotificationDraft(title: "Carbs copy", message: "Eat", intervalMinutes: 20))
+        #expect(work.notifications.count == 2)
+        #expect(controller.duplicate(original, in: context)?.sessions.isEmpty == true)
+        #expect(scheduler.scheduled.isEmpty)
+    }
+
+    @Test func duplicateIsRefusedByARunningOrFullSession() async throws {
+        let a = make("A")
+        let work = makeSession("Work", [a])
+        let full = makeSession("Full", (0..<64).map { make("N\($0)") })
+        await controller.start(work)
+
+        #expect(controller.duplicate(a, into: work, in: context) == nil)
+        #expect(controller.duplicate(a, into: full, in: context) == nil)
+        #expect(!controller.canAdd(to: full))
+        #expect(try context.fetchCount(FetchDescriptor<IntervalNotification>()) == 65)
+    }
+
     // MARK: Lock
 
     @Test func runningSessionIsLocked() async {

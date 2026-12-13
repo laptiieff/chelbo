@@ -1,15 +1,17 @@
 # Chelbo
 
-A native macOS app for recurring reminders. Create notifications with an interval in minutes, group them into named sessions, choose one, and press **Start**: each of its notifications repeats until you press **Stop** or quit the app.
+A native macOS app for recurring reminders. Create notifications with an interval in minutes, group them into named sessions, choose one in the sidebar, and press **Start**: each of its notifications repeats until you press **Stop** or quit the app.
 
-<img src="docs/screenshot.png" alt="Chelbo window: a named session with two attached notifications and a Start button, above the list of saved notifications" width="900">
+<img src="docs/screenshot.png" alt="Chelbo window: a sidebar with All Notifications and two sessions, and the Ride session with two notifications and a Start button" width="900">
 
 ## Features
 
-- Create, edit and delete notifications (title, message, interval of 1–10,080 minutes), stored on your Mac.
+- Create, edit, duplicate and delete notifications (name, optional message, interval of 1–10,080 minutes), stored on your Mac.
 - Keep any number of sessions with unique names; a notification can belong to several of them.
+- A sidebar for switching between sessions and **All Notifications**, a table showing which sessions use each notification.
 - Start and stop one session at a time; the running session and its notifications are locked.
-- **Test** shows any notification immediately so you can preview it.
+- While a session runs, see how long it has been going and when each notification is due next.
+- **Send Test** shows any notification immediately so you can preview it.
 - Up to 64 notifications per session (the macOS limit), with a notice above 60.
 
 Built with SwiftUI, SwiftData and UserNotifications.
