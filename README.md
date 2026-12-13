@@ -31,5 +31,4 @@ Source folders (`Chelbo/`, `ChelboTests/`) are synchronized with the Xcode proje
 ## ToDo
 
 - [ ] Set your **Team** under Signing & Capabilities (currently ad-hoc signed).
-- [ ] Add an app icon to `Chelbo/Assets.xcassets/AppIcon.appiconset`.
 - [ ] Review sandbox entitlements (network, file access) for the app's actual needs.
