@@ -50,6 +50,9 @@ struct SidebarView: View {
                         .buttonStyle(.borderless)
                         .help("New session")
                 }
+                // Headers sit closer to the sidebar's edge than rows do;
+                // this lines the button up with the rows' counts.
+                .padding(.trailing, 12)
             }
         }
     }
