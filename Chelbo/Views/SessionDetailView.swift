@@ -9,6 +9,7 @@ struct SessionDetailView: View {
     /// The session's notifications, newest first.
     let notifications: [IntervalNotification]
     let showForm: (NotificationFormMode) -> Void
+    let askInterval: (IntervalRequest) -> Void
     let showSessionForm: (SessionFormMode) -> Void
     let confirmDelete: (NotificationSession) -> Void
 
@@ -138,7 +139,8 @@ struct SessionDetailView: View {
                         viewed: selected,
                         sessions: sessions,
                         startedAt: isRunning ? session.startedAt : nil,
-                        edit: { showForm(.edit(notification)) }
+                        edit: { showForm(.edit(notification)) },
+                        askInterval: askInterval
                     )
                 }
             } footer: {

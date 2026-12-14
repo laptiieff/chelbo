@@ -63,35 +63,46 @@ struct SessionControllerTests {
     init() throws {
         controller = SessionController(scheduler: scheduler)
         let config = ModelConfiguration(isStoredInMemoryOnly: true)
-        context = ModelContext(try ModelContainer(for: IntervalNotification.self, NotificationSession.self, configurations: config))
+        context = ModelContext(try ModelContainer(for: IntervalNotification.self, NotificationSession.self, SessionEntry.self, configurations: config))
     }
 
-    private func make(_ title: String, minutes: Int = 5) -> IntervalNotification {
-        let item = IntervalNotification(title: title, intervalMinutes: minutes)
+    private func make(_ title: String) -> IntervalNotification {
+        let item = IntervalNotification(title: title)
         context.insert(item)
         return item
     }
 
-    private func makeSession(_ name: String = "Work", _ notifications: [IntervalNotification] = []) -> NotificationSession {
+    private func makeSession(
+        _ name: String = "Work",
+        _ notifications: [IntervalNotification] = [],
+        every minutes: Int = 5
+    ) -> NotificationSession {
         let session = NotificationSession(name: name)
         context.insert(session)
-        session.notifications = notifications
+        for notification in notifications {
+            controller.attach(notification, to: session, every: minutes)
+        }
         return session
+    }
+
+    private func ids(_ session: NotificationSession) -> [UUID] {
+        session.entries.compactMap(\.notification?.id)
     }
 
     // MARK: Scheduling
 
     @Test func editingNeverSchedules() {
         let item = make("A")
-        controller.update(item, with: NotificationDraft(title: "B", intervalMinutes: 9))
+        controller.update(item, with: NotificationDraft(title: "B"))
         #expect(scheduler.scheduled.isEmpty)
         #expect(!controller.isRunning)
     }
 
     @Test func startSchedulesOnlyTheChosenSession() async {
-        let a = make("A", minutes: 5)
-        let b = make("B", minutes: 10)
-        let work = makeSession("Work", [a, b])
+        let a = make("A")
+        let b = make("B")
+        let work = makeSession("Work", [a])
+        controller.attach(b, to: work, every: 10)
         _ = makeSession("Home", [make("C")])
 
         let started = await controller.start(work)
@@ -149,7 +160,8 @@ struct SessionControllerTests {
         var checked = false
         scheduler.whileAuthorizing = {
             checked = true
-            #expect(!controller.attach(free, to: work))
+            #expect(!controller.attach(free, to: work, every: 5))
+            #expect(!controller.changeInterval(of: a, in: work, to: 9))
             #expect(!controller.detach(a, from: work))
             #expect(!controller.delete(a, in: context))
             #expect(!controller.delete(work, in: context))
@@ -160,8 +172,8 @@ struct SessionControllerTests {
 
         #expect(checked)
         #expect(controller.startingSessionID == nil)
-        #expect(work.notifications.map(\.id) == [a.id])
-        #expect(home.notifications.map(\.id) == [free.id])
+        #expect(ids(work) == [a.id])
+        #expect(ids(home) == [free.id])
     }
 
     // MARK: Repeat cleanup
@@ -175,8 +187,8 @@ struct SessionControllerTests {
 
     @Test(arguments: [(age: 49.0, removed: false), (age: 50.0, removed: true), (age: 90.0, removed: true)])
     func removesDeliveredOnlyShortlyBeforeRepeat(age: Double, removed: Bool) async {
-        let a = make("A", minutes: 1)
-        await controller.start(makeSession("Work", [a]))
+        let a = make("A")
+        await controller.start(makeSession("Work", [a], every: 1))
         scheduler.removedIDs = []
         let now = Date.now
         scheduler.deliveredList = [DeliveredNotification(id: a.id, date: now.addingTimeInterval(-age))]
@@ -234,12 +246,13 @@ struct SessionControllerTests {
         let work = makeSession("Work")
         let item = try #require(controller.create(NotificationDraft(title: " A "), for: work, in: context))
         #expect(item.title == "A")
-        #expect(work.notifications.map(\.id) == [item.id])
+        #expect(ids(work) == [item.id])
+        #expect(work.entries.map(\.intervalMinutes) == [IntervalRule.defaultMinutes])
     }
 
     @Test func createWithoutSessionLeavesItUnattached() throws {
         let item = try #require(controller.create(NotificationDraft(title: "A"), in: context))
-        #expect(item.sessions.isEmpty)
+        #expect(item.entries.isEmpty)
         #expect(controller.create(NotificationDraft(title: " "), in: context) == nil)
     }
 
@@ -249,21 +262,22 @@ struct SessionControllerTests {
 
         #expect(controller.create(NotificationDraft(title: "B"), for: work, in: context) != nil)
 
-        #expect(work.notifications.count == 1)
+        #expect(work.entries.count == 1)
         #expect(try context.fetchCount(FetchDescriptor<IntervalNotification>()) == 2)
     }
 
     @Test func duplicateCopiesAndAttaches() throws {
-        let original = make("Carbs", minutes: 20)
+        let original = make("Carbs")
         original.message = "Eat"
-        let work = makeSession("Work", [original])
+        let work = makeSession("Work", [original], every: 25)
 
         let copy = try #require(controller.duplicate(original, into: work, in: context))
 
         #expect(copy.id != original.id)
-        #expect(copy.draft == NotificationDraft(title: "Carbs copy", message: "Eat", intervalMinutes: 20))
-        #expect(work.notifications.count == 2)
-        #expect(controller.duplicate(original, in: context)?.sessions.isEmpty == true)
+        #expect(copy.draft == NotificationDraft(title: "Carbs copy", message: "Eat"))
+        #expect(work.entry(for: copy)?.intervalMinutes == 25)
+        #expect(work.entries.count == 2)
+        #expect(controller.duplicate(original, in: context)?.entries.isEmpty == true)
         #expect(scheduler.scheduled.isEmpty)
     }
 
@@ -290,10 +304,12 @@ struct SessionControllerTests {
         #expect(!controller.update(attached, with: NotificationDraft(title: "X")))
         #expect(!controller.delete(attached, in: context))
         #expect(!controller.detach(attached, from: work))
-        #expect(!controller.attach(free, to: work))
+        #expect(!controller.attach(free, to: work, every: 5))
+        #expect(!controller.changeInterval(of: attached, in: work, to: 9))
         #expect(!controller.delete(work, in: context))
         #expect(attached.title == "A")
-        #expect(work.notifications.map(\.id) == [attached.id])
+        #expect(ids(work) == [attached.id])
+        #expect(work.entries.map(\.intervalMinutes) == [5])
     }
 
     @Test func otherSessionsStayEditableWhileRunning() async {
@@ -303,15 +319,17 @@ struct SessionControllerTests {
         let home = makeSession("Home")
         await controller.start(work)
 
-        #expect(controller.attach(shared, to: home))
-        #expect(controller.attach(free, to: home))
+        #expect(controller.attach(shared, to: home, every: 5))
+        #expect(controller.attach(free, to: home, every: 5))
+        #expect(controller.changeInterval(of: shared, in: home, to: 40))
+        #expect(scheduler.scheduled.map(\.intervalMinutes) == [5])
         #expect(controller.detach(shared, from: home))
         #expect(controller.update(free, with: NotificationDraft(title: "B2")))
         #expect(free.title == "B2")
         #expect(controller.delete(free, in: context))
-        #expect(home.notifications.isEmpty)
+        #expect(home.entries.isEmpty)
         #expect(controller.delete(home, in: context))
-        #expect(work.notifications.map(\.id) == [shared.id])
+        #expect(ids(work) == [shared.id])
         #expect(scheduler.scheduled.map(\.id) == [shared.id])
     }
 
@@ -322,7 +340,7 @@ struct SessionControllerTests {
         controller.stop()
         #expect(controller.canModify(attached))
         #expect(controller.detach(attached, from: work))
-        #expect(work.notifications.isEmpty)
+        #expect(work.entries.isEmpty)
     }
 
     @Test func invalidDraftIsRejected() {
@@ -338,8 +356,57 @@ struct SessionControllerTests {
 
         #expect(controller.delete(a, in: context))
 
-        #expect(work.notifications.isEmpty)
-        #expect(home.notifications.isEmpty)
+        #expect(work.entries.isEmpty)
+        #expect(home.entries.isEmpty)
+    }
+
+    // MARK: Intervals
+
+    @Test func eachSessionSchedulesItsOwnInterval() async {
+        let water = make("Water")
+        let ride = makeSession("Ride", [water], every: 20)
+        let work = makeSession("Work", [water], every: 45)
+
+        await controller.start(work)
+        #expect(scheduler.scheduled.map(\.intervalMinutes) == [45])
+        controller.stop()
+
+        await controller.start(ride)
+        #expect(scheduler.scheduled.map(\.intervalMinutes) == [20])
+    }
+
+    @Test func changingAnIntervalAffectsOneSession() {
+        let water = make("Water")
+        let ride = makeSession("Ride", [water], every: 20)
+        let work = makeSession("Work", [water], every: 45)
+
+        #expect(controller.changeInterval(of: water, in: ride, to: 10))
+
+        #expect(ride.entry(for: water)?.intervalMinutes == 10)
+        #expect(work.entry(for: water)?.intervalMinutes == 45)
+    }
+
+    @Test(arguments: [0, 10081])
+    func invalidIntervalsAreRefused(minutes: Int) throws {
+        let a = make("A")
+        let work = makeSession("Work", [a])
+        let home = makeSession("Home")
+
+        #expect(!controller.attach(a, to: home, every: minutes))
+        #expect(!controller.changeInterval(of: a, in: work, to: minutes))
+        #expect(controller.create(NotificationDraft(title: "B"), for: work, every: minutes, in: context) == nil)
+
+        #expect(home.entries.isEmpty)
+        #expect(work.entries.map(\.intervalMinutes) == [5])
+        #expect(try context.fetchCount(FetchDescriptor<IntervalNotification>()) == 1)
+    }
+
+    @Test func aSessionTakesANotificationOnlyOnce() {
+        let a = make("A")
+        let work = makeSession("Work", [a])
+
+        #expect(!controller.attach(a, to: work, every: 30))
+        #expect(work.entries.map(\.intervalMinutes) == [5])
     }
 
     // MARK: Session management
@@ -347,7 +414,7 @@ struct SessionControllerTests {
     @Test func createTrimsTheName() throws {
         let session = try #require(controller.createSession(named: "  Work \n", in: context))
         #expect(session.name == "Work")
-        #expect(session.notifications.isEmpty)
+        #expect(session.entries.isEmpty)
     }
 
     @Test(arguments: ["", "   ", "work", " WORK "])
@@ -366,7 +433,7 @@ struct SessionControllerTests {
         #expect(controller.rename(work, to: "Focus", in: context))
 
         #expect(work.name == "Focus")
-        #expect(work.notifications.map(\.id) == [a.id])
+        #expect(ids(work) == [a.id])
         #expect(controller.runningSessionID == work.id)
     }
 
@@ -387,7 +454,8 @@ struct SessionControllerTests {
 
         #expect(try context.fetchCount(FetchDescriptor<NotificationSession>()) == 1)
         #expect(try context.fetchCount(FetchDescriptor<IntervalNotification>()) == 1)
-        #expect(home.notifications.map(\.id) == [a.id])
+        #expect(ids(home) == [a.id])
+        #expect(try context.fetchCount(FetchDescriptor<SessionEntry>()) == 1)
     }
 
     // MARK: Cap
@@ -405,11 +473,11 @@ struct SessionControllerTests {
         let work = makeSession("Work")
         let home = makeSession("Home")
         for item in items.prefix(64) {
-            #expect(controller.attach(item, to: work))
+            #expect(controller.attach(item, to: work, every: 5))
         }
-        #expect(!controller.attach(items[64], to: work))
-        #expect(work.notifications.count == 64)
-        #expect(controller.attach(items[64], to: home))
+        #expect(!controller.attach(items[64], to: work, every: 5))
+        #expect(work.entries.count == 64)
+        #expect(controller.attach(items[64], to: home, every: 5))
     }
 
     // MARK: Test button

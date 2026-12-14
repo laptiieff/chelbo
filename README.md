@@ -1,13 +1,13 @@
 # Chelbo
 
-A native macOS app for recurring reminders. Create notifications with an interval in minutes, group them into named sessions, choose one in the sidebar, and press **Start**: each of its notifications repeats until you press **Stop** or quit the app.
+A native macOS app for recurring reminders. Create notifications, add them to named sessions with an interval in minutes, choose a session in the sidebar, and press **Start**: each of its notifications repeats until you press **Stop** or quit the app.
 
-<img src="docs/screenshot.png" alt="Chelbo window: a sidebar with All Notifications and two sessions, and the Ride session with two notifications and a Start button" width="900">
+<img src="docs/screenshot.png" alt="Chelbo window: a sidebar with All Notifications and two sessions, and the Ride session with two notifications, their messages and intervals, and a Start button" width="900">
 
 ## Features
 
-- Create, edit, duplicate and delete notifications (name, optional message, interval of 1–10,080 minutes), stored on your Mac.
-- Keep any number of sessions with unique names; a notification can belong to several of them.
+- Create, edit, duplicate and delete notifications (name and optional message), stored on your Mac.
+- Keep any number of sessions with unique names; a notification can belong to several of them, repeating at its own interval (1–10,080 minutes) in each.
 - A sidebar for switching between sessions and **All Notifications**, a table showing which sessions use each notification.
 - Start and stop one session at a time; the running session and its notifications are locked.
 - While a session runs, see how long it has been going and when each notification is due next.

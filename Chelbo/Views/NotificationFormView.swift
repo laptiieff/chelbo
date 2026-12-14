@@ -9,6 +9,7 @@ struct NotificationFormView: View {
     @Environment(SessionController.self) private var session
 
     @State private var draft: NotificationDraft
+    @State private var intervalMinutes = IntervalRule.defaultMinutes
     @State private var titleEdited = false
 
     init(mode: NotificationFormMode) {
@@ -45,16 +46,8 @@ struct NotificationFormView: View {
                     .onChange(of: draft.title) { titleEdited = true }
                 TextField("Message:", text: $draft.message, axis: .vertical)
                     .lineLimit(2...4)
-                LabeledContent("Repeat every:") {
-                    HStack {
-                        TextField("Minutes", value: $draft.intervalMinutes, format: .number)
-                            .labelsHidden()
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 56)
-                        Stepper("Minutes", value: $draft.intervalMinutes, in: NotificationDraft.intervalRange)
-                            .labelsHidden()
-                        Text("minutes")
-                    }
+                if asksInterval {
+                    IntervalField(minutes: $intervalMinutes)
                 }
             }
             .textFieldStyle(.roundedBorder)
@@ -62,8 +55,8 @@ struct NotificationFormView: View {
 
             if !visibleIssues.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(visibleIssues, id: \.message) { issue in
-                        Label(issue.message, systemImage: "exclamationmark.circle")
+                    ForEach(visibleIssues, id: \.self) { issue in
+                        Label(issue, systemImage: "exclamationmark.circle")
                             .foregroundStyle(.red)
                     }
                 }
@@ -74,14 +67,14 @@ struct NotificationFormView: View {
                 Button("Send Test") {
                     Task { await session.test(title: draft.trimmedTitle, message: draft.message) }
                 }
-                .disabled(!draft.isTitleValid)
+                .disabled(!draft.isValid)
                 .help("Show this notification now without saving")
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button(confirmTitle, action: save)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!draft.isValid)
+                    .disabled(!draft.isValid || !isIntervalAcceptable)
             }
             .buttonBorderShape(.capsule)
             .controlSize(.large)
@@ -90,14 +83,26 @@ struct NotificationFormView: View {
         .frame(width: 400)
     }
 
-    private var visibleIssues: [NotificationDraft.Issue] {
-        draft.issues.filter { $0 != .titleRequired || titleEdited }
+    /// Only a new notification that its session can take gets an interval here.
+    private var asksInterval: Bool {
+        guard case .new(let target?) = mode else { return false }
+        return session.canAdd(to: target)
+    }
+
+    private var isIntervalAcceptable: Bool {
+        !asksInterval || IntervalRule.isValid(intervalMinutes)
+    }
+
+    private var visibleIssues: [String] {
+        var issues = draft.issues.filter { $0 != .titleRequired || titleEdited }.map(\.message)
+        if !isIntervalAcceptable { issues.append(IntervalRule.message) }
+        return issues
     }
 
     private func save() {
         switch mode {
         case .new(let target):
-            guard session.create(draft, for: target, in: modelContext) != nil else { return }
+            guard session.create(draft, for: target, every: intervalMinutes, in: modelContext) != nil else { return }
         case .edit(let notification):
             guard session.update(notification, with: draft) else { return }
         }

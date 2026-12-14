@@ -10,6 +10,7 @@ struct NotificationMenu: View {
     let controller: SessionController
     let context: ModelContext
     let edit: () -> Void
+    let askInterval: (IntervalRequest) -> Void
 
     private var canModify: Bool { items.allSatisfy { controller.canModify($0) } }
 
@@ -21,6 +22,10 @@ struct NotificationMenu: View {
             Divider()
             Button("Edit…", systemImage: "pencil", action: edit)
                 .disabled(!canModify)
+            if let viewed {
+                Button("Change Interval…", systemImage: "timer") { askInterval(.change(item, viewed)) }
+                    .disabled(controller.isLocked(viewed))
+            }
         }
         duplicateButton
         if let viewed {
@@ -58,11 +63,7 @@ struct NotificationMenu: View {
                 let containsAll = items.allSatisfy { target.contains($0) }
                 Toggle(target.name, isOn: Binding(
                     get: { containsAll },
-                    set: { _ in
-                        for item in items {
-                            controller.attach(item, to: target)
-                        }
-                    }
+                    set: { _ in askInterval(.attach(items, target)) }
                 ))
                 .disabled(containsAll || !controller.canAdd(to: target))
             }

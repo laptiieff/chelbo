@@ -31,7 +31,7 @@ struct SidebarView: View {
                                     ? AnyShapeStyle(.primary) : AnyShapeStyle(.tint))
                                 .accessibilityLabel("Running")
                         } else {
-                            count(item.notifications.count)
+                            count(item.entries.count)
                         }
                     }
                     .tag(SidebarItem.session(item.id))

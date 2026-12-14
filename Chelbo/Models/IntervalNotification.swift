@@ -1,20 +1,25 @@
 import Foundation
 import SwiftData
 
-/// A user-defined notification that repeats every `intervalMinutes`
-/// while a session containing it is running.
+/// A user-defined notification. How often it repeats is set by each session
+/// it is attached to, see `SessionEntry`.
 @Model
 final class IntervalNotification {
     @Attribute(.unique) var id: UUID
     var title: String
     var message: String
+    /// Migration only: the interval from before it moved to `SessionEntry`.
+    /// Read once by `IntervalCarryOver`.
     var intervalMinutes: Int
     var createdAt: Date
     /// Migration only: marked attachment to the former single session.
     /// Read once by `SessionCarryOver`; use `sessions` instead.
     var isAttached: Bool
-    /// Sessions this notification is attached to.
+    /// Migration only: attachments from before `SessionEntry`; use `entries`.
     var sessions: [NotificationSession] = []
+    /// One per session this notification is attached to.
+    @Relationship(deleteRule: .cascade, inverse: \SessionEntry.notification)
+    var entries: [SessionEntry] = []
 
     init(
         id: UUID = UUID(),
@@ -33,16 +38,15 @@ final class IntervalNotification {
     }
 
     convenience init(draft: NotificationDraft) {
-        self.init(title: draft.trimmedTitle, message: draft.message, intervalMinutes: draft.intervalMinutes)
+        self.init(title: draft.trimmedTitle, message: draft.message)
     }
 
     var draft: NotificationDraft {
-        NotificationDraft(title: title, message: message, intervalMinutes: intervalMinutes)
+        NotificationDraft(title: title, message: message)
     }
 
     func apply(_ draft: NotificationDraft) {
         title = draft.trimmedTitle
         message = draft.message
-        intervalMinutes = draft.intervalMinutes
     }
 }

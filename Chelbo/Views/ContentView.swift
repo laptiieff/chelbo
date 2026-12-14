@@ -25,6 +25,7 @@ struct ContentView: View {
     @State private var tableSelection: Set<UUID> = []
     @State private var form: NotificationFormMode?
     @State private var sessionForm: SessionFormMode?
+    @State private var intervalRequest: IntervalRequest?
     @State private var sessionToDelete: NotificationSession?
 
     private var sessions: [NotificationSession] {
@@ -56,6 +57,9 @@ struct ContentView: View {
         .frame(minWidth: 720, minHeight: 420)
         .sheet(item: $form) { mode in
             NotificationFormView(mode: mode)
+        }
+        .sheet(item: $intervalRequest) { request in
+            IntervalView(request: request)
         }
         .sheet(item: $sessionForm) { mode in
             SessionNameView(mode: mode) { storedSelection = SidebarItem.session($0.id).storedValue }
@@ -89,6 +93,7 @@ struct ContentView: View {
                 sessions: sessions,
                 notifications: notifications.filter { selectedSession.contains($0) },
                 showForm: { form = $0 },
+                askInterval: { intervalRequest = $0 },
                 showSessionForm: { sessionForm = $0 },
                 confirmDelete: { sessionToDelete = $0 }
             )
@@ -97,7 +102,8 @@ struct ContentView: View {
                 notifications: notifications,
                 sessions: sessions,
                 selection: $tableSelection,
-                showForm: { form = $0 }
+                showForm: { form = $0 },
+                askInterval: { intervalRequest = $0 }
             )
         }
     }
@@ -123,5 +129,5 @@ struct ContentView: View {
 #Preview {
     ContentView()
         .environment(SessionController(scheduler: UserNotificationScheduler()))
-        .modelContainer(for: [IntervalNotification.self, NotificationSession.self], inMemory: true)
+        .modelContainer(for: [IntervalNotification.self, NotificationSession.self, SessionEntry.self], inMemory: true)
 }

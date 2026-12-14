@@ -8,13 +8,17 @@ struct ChelboApp: App {
 
     private let modelContainer: ModelContainer = {
         do {
-            let container = try ModelContainer(for: IntervalNotification.self, NotificationSession.self)
+            let container = try ModelContainer(
+                for: IntervalNotification.self, NotificationSession.self, SessionEntry.self
+            )
             do {
                 try SessionCarryOver.run(in: container.mainContext)
+                // After the above, which still writes the old kind of attachment.
+                try IntervalCarryOver.run(in: container.mainContext)
             } catch {
-                // The attachment flags are still set, so the next launch retries.
+                // The old attachments are still in place, so the next launch retries.
                 container.mainContext.rollback()
-                Logger().error("Could not carry over the session: \(error)")
+                Logger().error("Could not carry over earlier data: \(error)")
             }
             return container
         } catch {

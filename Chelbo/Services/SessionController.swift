@@ -59,7 +59,7 @@ final class SessionController {
 
     /// Whether one more notification can be attached to the session.
     func canAdd(to session: NotificationSession) -> Bool {
-        !isLocked(session) && session.notifications.count < Self.systemLimit
+        !isLocked(session) && session.entries.count < Self.systemLimit
     }
 
     func capInfo(attachedCount: Int) -> CapInfo? {
@@ -68,25 +68,28 @@ final class SessionController {
 
     // MARK: Notifications
 
-    /// Saves a new notification and attaches it to `session`. A session that
-    /// can't take it leaves the notification saved but unattached.
+    /// Saves a new notification and attaches it to `session`, repeating every
+    /// `intervalMinutes`. A session that can't take it leaves the notification
+    /// saved but unattached. An unusable interval for one that can saves nothing.
     @discardableResult
     func create(
         _ draft: NotificationDraft,
         for session: NotificationSession? = nil,
+        every intervalMinutes: Int = IntervalRule.defaultMinutes,
         in context: ModelContext
     ) -> IntervalNotification? {
-        guard draft.isValid else { return nil }
+        let target = session.flatMap { canAdd(to: $0) ? $0 : nil }
+        guard draft.isValid, target == nil || IntervalRule.isValid(intervalMinutes) else { return nil }
         let notification = IntervalNotification(draft: draft)
         context.insert(notification)
-        if let session {
-            attach(notification, to: session)
+        if let target {
+            attach(notification, to: target, every: intervalMinutes)
         }
         return notification
     }
 
-    /// Copies a notification, attaching the copy to `session` if given.
-    /// Does nothing if that session can't take it.
+    /// Copies a notification, attaching the copy to `session` if given, at the
+    /// original's interval there. Does nothing if that session can't take it.
     @discardableResult
     func duplicate(
         _ notification: IntervalNotification,
@@ -96,21 +99,54 @@ final class SessionController {
         if let session, !canAdd(to: session) { return nil }
         var draft = notification.draft
         draft.title = String(localized: "\(notification.title) copy")
-        return create(draft, for: session, in: context)
+        let interval = session?.entry(for: notification)?.intervalMinutes
+        return create(draft, for: session, every: interval ?? IntervalRule.defaultMinutes, in: context)
     }
 
     @discardableResult
-    func attach(_ notification: IntervalNotification, to session: NotificationSession) -> Bool {
-        guard canAdd(to: session), !session.contains(notification) else { return false }
-        session.notifications.append(notification)
+    func attach(
+        _ notification: IntervalNotification,
+        to session: NotificationSession,
+        every intervalMinutes: Int
+    ) -> Bool {
+        guard canAdd(to: session), !session.contains(notification),
+              IntervalRule.isValid(intervalMinutes), let context = session.modelContext
+        else { return false }
+        let entry = SessionEntry(intervalMinutes: intervalMinutes)
+        context.insert(entry)
+        entry.session = session
+        entry.notification = notification
+        return true
+    }
+
+    @discardableResult
+    func changeInterval(
+        of notification: IntervalNotification,
+        in session: NotificationSession,
+        to intervalMinutes: Int
+    ) -> Bool {
+        guard !isLocked(session), IntervalRule.isValid(intervalMinutes),
+              let entry = session.entry(for: notification)
+        else { return false }
+        entry.intervalMinutes = intervalMinutes
         return true
     }
 
     @discardableResult
     func detach(_ notification: IntervalNotification, from session: NotificationSession) -> Bool {
         guard !isLocked(session) else { return false }
-        session.notifications.removeAll { $0.id == notification.id }
+        if let entry = session.entry(for: notification) {
+            remove(entry)
+        }
         return true
+    }
+
+    /// Takes the entry out of both owners first, so views update without waiting for a save.
+    private func remove(_ entry: SessionEntry) {
+        let context = entry.modelContext
+        entry.session?.entries.removeAll { $0.id == entry.id }
+        entry.notification?.entries.removeAll { $0.id == entry.id }
+        context?.delete(entry)
     }
 
     @discardableResult
@@ -123,9 +159,8 @@ final class SessionController {
     @discardableResult
     func delete(_ notification: IntervalNotification, in context: ModelContext) -> Bool {
         guard canModify(notification) else { return false }
-        // Detach first so views update without waiting for a save.
-        for session in notification.sessions {
-            session.notifications.removeAll { $0.id == notification.id }
+        for entry in notification.entries {
+            remove(entry)
         }
         context.delete(notification)
         return true
@@ -165,7 +200,9 @@ final class SessionController {
     @discardableResult
     func delete(_ session: NotificationSession, in context: ModelContext) -> Bool {
         guard !isLocked(session) else { return false }
-        session.notifications.removeAll()
+        for entry in session.entries {
+            remove(entry)
+        }
         context.delete(session)
         return true
     }
@@ -178,7 +215,17 @@ final class SessionController {
 
     @discardableResult
     func start(_ session: NotificationSession) async -> Bool {
-        let notifications = session.notifications
+        // Taken now, so a change during the permission prompt can't slip in.
+        let notifications = session.entries.compactMap { entry in
+            entry.notification.map {
+                ScheduledNotification(
+                    id: $0.id,
+                    title: $0.title,
+                    message: $0.message,
+                    intervalMinutes: entry.intervalMinutes
+                )
+            }
+        }
         guard !isRunning, startingSessionID == nil,
               !notifications.isEmpty, notifications.count <= Self.systemLimit
         else { return false }
@@ -197,14 +244,7 @@ final class SessionController {
         let start = now()
         do {
             for notification in notifications {
-                try await scheduler.schedule(
-                    ScheduledNotification(
-                        id: notification.id,
-                        title: notification.title,
-                        message: notification.message,
-                        intervalMinutes: notification.intervalMinutes
-                    )
-                )
+                try await scheduler.schedule(notification)
             }
             startedAt = start
             runningSessionID = session.id

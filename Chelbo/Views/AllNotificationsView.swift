@@ -9,6 +9,7 @@ struct AllNotificationsView: View {
     let sessions: [NotificationSession]
     @Binding var selection: Set<UUID>
     let showForm: (NotificationFormMode) -> Void
+    let askInterval: (IntervalRequest) -> Void
 
     @Environment(\.modelContext) private var modelContext
     @Environment(SessionController.self) private var session
@@ -47,10 +48,7 @@ struct AllNotificationsView: View {
     private var table: some View {
         Table(notifications, selection: $selection) {
             TableColumn("Name") { notification in
-                Text(notification.title)
-            }
-            TableColumn("Repeats") { notification in
-                Text("Every ^[\(notification.intervalMinutes) minute](inflect: true)")
+                NotificationSummary(notification: notification)
             }
             TableColumn("Sessions") { notification in
                 Text(sessionNames(of: notification))
@@ -75,7 +73,8 @@ struct AllNotificationsView: View {
                     sessions: sessions,
                     controller: session,
                     context: modelContext,
-                    edit: { edit(items) }
+                    edit: { edit(items) },
+                    askInterval: askInterval
                 )
             }
         } primaryAction: { ids in
@@ -93,7 +92,12 @@ struct AllNotificationsView: View {
     }
 
     private func sessionNames(of notification: IntervalNotification) -> String {
-        sessions.filter { $0.contains(notification) }.map(\.name).joined(separator: ", ")
+        sessions.compactMap { item in
+            item.entry(for: notification).map {
+                String(localized: "\(item.name) (\($0.intervalMinutes) min)")
+            }
+        }
+        .joined(separator: ", ")
     }
 
     private func edit(_ items: [IntervalNotification]) {
